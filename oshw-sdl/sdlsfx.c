@@ -7,7 +7,7 @@
 #include	<stdio.h>
 #include	<stdlib.h>
 #include	<string.h>
-#include	"SDL.h"
+#include	<SDL3/SDL.h>
 #include	"sdlsfx.h"
 #include	"../err.h"
 #include	"../settings.h"
@@ -15,7 +15,7 @@
 
 /* Some generic default settings for the audio output.
  */
-#define DEFAULT_SND_FMT		AUDIO_S16SYS
+#define DEFAULT_SND_FMT		SDL_AUDIO_S16
 #define DEFAULT_SND_FREQ	22050
 #define	DEFAULT_SND_CHAN	1
 
@@ -32,6 +32,12 @@ typedef	struct sfxinfo {
 /* The data needed to talk to the sound output device.
  */
 static SDL_AudioSpec	spec;
+static SDL_AudioStream *stream = NULL;
+
+/* SDL3 mixes with a volume from 0.0 to 1.0. */
+#define MAXVOLUME	128
+#define LOCKAUDIO()	SDL_LockAudioStream(stream)
+#define UNLOCKAUDIO()	SDL_UnlockAudioStream(stream)
 
 /* All of the sound effects.
  */
@@ -47,7 +53,7 @@ static int		hasaudio = FALSE;
 
 /* The volume level.
  */
-static int		volume = SDL_MIX_MAXVOLUME;
+static int		volume = MAXVOLUME;
 
 /* The sound buffer size scaling factor.
  */
@@ -120,7 +126,7 @@ static void sfxcallback(void *data, Uint8 *wave, int len)
     int	i, n;
 
     (void)data;
-    memset(wave, spec.silence, len);
+    memset(wave, 0, len);
     for (i = 0 ; i < SND_COUNT ; ++i) {
 	if (!sounds[i].wave)
 	    continue;
@@ -129,23 +135,40 @@ static void sfxcallback(void *data, Uint8 *wave, int len)
 		continue;
 	n = sounds[i].len - sounds[i].pos;
 	if (n > len) {
-	    SDL_MixAudio(wave, sounds[i].wave + sounds[i].pos, len, volume);
+	    SDL_MixAudio(wave, sounds[i].wave + sounds[i].pos, SDL_AUDIO_S16, len, (float)volume / MAXVOLUME);
 	    sounds[i].pos += len;
 	} else {
-	    SDL_MixAudio(wave, sounds[i].wave + sounds[i].pos, n, volume);
+	    SDL_MixAudio(wave, sounds[i].wave + sounds[i].pos, SDL_AUDIO_S16, n, (float)volume / MAXVOLUME);
 	    sounds[i].pos = 0;
 	    if (i < SND_ONESHOT_COUNT) {
 		sounds[i].playing = FALSE;
 	    } else if (sounds[i].playing) {
 		while (len - n >= (int)sounds[i].len) {
-		    SDL_MixAudio(wave + n, sounds[i].wave, sounds[i].len,
-				 volume);
+		    SDL_MixAudio(wave + n, sounds[i].wave, SDL_AUDIO_S16, sounds[i].len, (float)volume / MAXVOLUME);
 		    n += sounds[i].len;
 		}
 		sounds[i].pos = len - n;
-		SDL_MixAudio(wave + n, sounds[i].wave, sounds[i].pos, volume);
+		SDL_MixAudio(wave + n, sounds[i].wave, SDL_AUDIO_S16, sounds[i].pos, (float)volume / MAXVOLUME);
 	    }
 	}
+    }
+}
+
+/* SDL3 asks for more data on the device's stream: mix it in pieces.
+ */
+static void SDLCALL sfxstream(void *data, SDL_AudioStream *out,
+			      int needed, int total)
+{
+    Uint8	buf[4096];
+    int		len;
+
+    (void)total;
+    while (needed > 0) {
+	len = needed > (int)sizeof buf ? (int)sizeof buf : needed;
+	len = (len + 1) & ~1;
+	sfxcallback(data, buf, len);
+	SDL_PutAudioStreamData(out, buf, len);
+	needed -= len;
     }
 }
 
@@ -159,23 +182,20 @@ static void sfxcallback(void *data, Uint8 *wave, int len)
  */
 int setaudiosystem(int active)
 {
-    SDL_AudioSpec	des;
-    int			n;
-
     if (!enabled)
 	return !active;
 
     if (!active) {
 	if (hasaudio) {
-	    SDL_PauseAudio(TRUE);
-	    SDL_CloseAudio();
+	    SDL_DestroyAudioStream(stream);
+	    stream = NULL;
 	    hasaudio = FALSE;
 	}
 	return TRUE;
     }
 
     if (!SDL_WasInit(SDL_INIT_AUDIO)) {
-	if (SDL_InitSubSystem(SDL_INIT_AUDIO) < 0) {
+	if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) {
 	    warn("Cannot initialize audio output: %s", SDL_GetError());
 	    return FALSE;
 	}
@@ -184,19 +204,17 @@ int setaudiosystem(int active)
     if (hasaudio)
 	return TRUE;
 
-    des.freq = DEFAULT_SND_FREQ;
-    des.format = DEFAULT_SND_FMT;
-    des.channels = DEFAULT_SND_CHAN;
-    des.callback = sfxcallback;
-    des.userdata = NULL;
-    for (n = 1 ; n <= des.freq / TICKS_PER_SECOND ; n <<= 1) ;
-    des.samples = (n << soundbufsize) >> 2;
-    if (SDL_OpenAudio(&des, &spec) < 0) {
+    spec.freq = DEFAULT_SND_FREQ;
+    spec.format = DEFAULT_SND_FMT;
+    spec.channels = DEFAULT_SND_CHAN;
+    stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK,
+				       &spec, sfxstream, NULL);
+    if (!stream) {
 	warn("can't access audio output: %s", SDL_GetError());
 	return FALSE;
     }
     hasaudio = TRUE;
-    SDL_PauseAudio(FALSE);
+    SDL_ResumeAudioStreamDevice(stream);
 
     return TRUE;
 }
@@ -207,10 +225,10 @@ int setaudiosystem(int active)
 int loadsfxfromfile(int index, char const *filename)
 {
     SDL_AudioSpec	specin;
-    SDL_AudioCVT	convert;
     Uint8	       *wavein;
-    Uint8	       *wavecvt;
+    Uint8	       *wavecvt = NULL;
     Uint32		lengthin;
+    int			lengthout;
 
     if (!filename) {
 	freesfx(index);
@@ -228,30 +246,21 @@ int loadsfxfromfile(int index, char const *filename)
 	return FALSE;
     }
 
-    if (SDL_BuildAudioCVT(&convert,
-			  specin.format, specin.channels, specin.freq,
-			  spec.format, spec.channels, spec.freq) < 0) {
-	warn("can't create converter for %s: %s", filename, SDL_GetError());
-	return FALSE;
-    }
-    if (!(wavecvt = malloc(lengthin * convert.len_mult)))
-	memerrexit();
-    memcpy(wavecvt, wavein, lengthin);
-    SDL_FreeWAV(wavein);
-    convert.buf = wavecvt;
-    convert.len = lengthin;
-    if (SDL_ConvertAudio(&convert) < 0) {
+    if (!SDL_ConvertAudioSamples(&specin, wavein, lengthin,
+				 &spec, &wavecvt, &lengthout)) {
 	warn("can't convert %s: %s", filename, SDL_GetError());
+	SDL_free(wavein);
 	return FALSE;
     }
+    SDL_free(wavein);
 
     freesfx(index);
-    SDL_LockAudio();
-    sounds[index].wave = convert.buf;
-    sounds[index].len = convert.len * convert.len_ratio;
+    LOCKAUDIO();
+    sounds[index].wave = wavecvt;
+    sounds[index].len = lengthout;
     sounds[index].pos = 0;
     sounds[index].playing = FALSE;
-    SDL_UnlockAudio();
+    UNLOCKAUDIO();
 
     return TRUE;
 }
@@ -271,7 +280,7 @@ void playsoundeffects(unsigned long sfx)
 	return;
     }
 
-    SDL_LockAudio();
+    LOCKAUDIO();
     for (i = 0, flag = 1 ; i < SND_COUNT ; ++i, flag <<= 1) {
 	if (sfx & flag) {
 	    sounds[i].playing = TRUE;
@@ -282,7 +291,7 @@ void playsoundeffects(unsigned long sfx)
 		sounds[i].playing = FALSE;
 	}
     }
-    SDL_UnlockAudio();
+    UNLOCKAUDIO();
 }
 
 /* If action is negative, stop playing all sounds immediately.
@@ -296,14 +305,17 @@ void setsoundeffects(int action)
 	return;
 
     if (action < 0) {
-	SDL_LockAudio();
+	LOCKAUDIO();
 	for (i = 0 ; i < SND_COUNT ; ++i) {
 	    sounds[i].playing = FALSE;
 	    sounds[i].pos = 0;
 	}
-	SDL_UnlockAudio();
+	UNLOCKAUDIO();
     } else {
-	SDL_PauseAudio(!action);
+	if (action)
+	    SDL_ResumeAudioStreamDevice(stream);
+	else
+	    SDL_PauseAudioStreamDevice(stream);
     }
 }
 
@@ -312,12 +324,12 @@ void setsoundeffects(int action)
 void freesfx(int index)
 {
     if (sounds[index].wave) {
-	SDL_LockAudio();
-	free(sounds[index].wave);
+	LOCKAUDIO();
+	SDL_free(sounds[index].wave);
 	sounds[index].wave = NULL;
 	sounds[index].pos = 0;
 	sounds[index].playing = FALSE;
-	SDL_UnlockAudio();
+	UNLOCKAUDIO();
     }
 }
 
@@ -336,7 +348,7 @@ int setvolume(int v, int display)
 	v = 10;
     if (!volume && v)
 	displaysoundeffects(0, FALSE);
-    volume = (SDL_MIX_MAXVOLUME * v + 9) / 10;
+    volume = (MAXVOLUME * v + 9) / 10;
     setintsetting("volume", v);
     if (display) {
 	sprintf(buf, "Volume: %d", v);
@@ -350,12 +362,12 @@ int setvolume(int v, int display)
  */
 int changevolume(int delta, int display)
 {
-    return setvolume(((10 * volume) / SDL_MIX_MAXVOLUME) + delta, display);
+    return setvolume(((10 * volume) / MAXVOLUME) + delta, display);
 }
 
 /* Shut down the sound system.
  */
-static void shutdown(void)
+static void sfxshutdown(void)
 {
     setaudiosystem(FALSE);
     if (SDL_WasInit(SDL_INIT_AUDIO))
@@ -368,7 +380,7 @@ static void shutdown(void)
  */
 int _sdlsfxinitialize(int silence, int _soundbufsize)
 {
-    atexit(shutdown);
+    atexit(sfxshutdown);
     enabled = !silence;
     soundbufsize = _soundbufsize;
     initonomatopoeia();

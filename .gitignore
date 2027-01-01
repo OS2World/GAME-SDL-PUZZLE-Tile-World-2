@@ -46,3 +46,5 @@
 comptime.h
 oshw-qt/moc_TWMainWnd.cpp
 oshw-qt/ui_TWMainWnd.h
+
+obj/

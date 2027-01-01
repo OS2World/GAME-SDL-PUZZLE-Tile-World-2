@@ -37,9 +37,10 @@ extern int pedanticmode;
 #include <QSortFilterProxyModel>
 
 #include <QStyle>
+#include <QRegularExpression>
 // #include <QMotifStyle>
 #include <QStyledItemDelegate>
-#include <QStyleOptionViewItemV2>
+#include <QStyleOptionViewItem>
 
 #include <QPainter>
 #include <QPalette>
@@ -75,7 +76,7 @@ public:
 void TWStyledItemDelegate::paint(QPainter* pPainter, const QStyleOptionViewItem& _option,
 	const QModelIndex& index) const
 {
-	QStyleOptionViewItemV2 option = _option;
+	QStyleOptionViewItem option = _option;
 	option.state &= ~QStyle::State_HasFocus;
 	QStyledItemDelegate::paint(pPainter, option, index);
 }
@@ -118,6 +119,7 @@ TWTableModel::TWTableModel(QObject* pParent)
 
 void TWTableModel::SetTableSpec(const tablespec* pSpec)
 {
+	beginResetModel();
 	m_nRows = pSpec->rows;
 	m_nCols = pSpec->cols;
 	int n = m_nRows * m_nCols;
@@ -150,7 +152,7 @@ void TWTableModel::SetTableSpec(const tablespec* pSpec)
 		i += d;
 	}
 	
-	reset();
+	endResetModel();
 }
 
 int TWTableModel::rowCount(const QModelIndex& parent) const
@@ -265,9 +267,9 @@ TileWorldMainWnd::TileWorldMainWnd(QWidget* pParent, Qt::WindowFlags flags)
 	connect( m_pBtnTextReturn, SIGNAL(clicked()), this, SLOT(OnTextReturn()) );
 	
 	connect( new QShortcut(Qt::Key_Escape, m_pTextPage), SIGNAL(activated()), this, SLOT(OnTextReturn()) );
-	connect( new QShortcut(Qt::CTRL+Qt::Key_R, m_pTextPage), SIGNAL(activated()), this, SLOT(OnTextReturn()) );
-	connect( new QShortcut(Qt::CTRL+Qt::Key_N, m_pTextPage), SIGNAL(activated()), this, SLOT(OnTextNext()) );
-	connect( new QShortcut(Qt::CTRL+Qt::Key_P, m_pTextPage), SIGNAL(activated()), this, SLOT(OnTextPrev()) );
+	connect( new QShortcut(Qt::CTRL | Qt::Key_R, m_pTextPage), SIGNAL(activated()), this, SLOT(OnTextReturn()) );
+	connect( new QShortcut(Qt::CTRL | Qt::Key_N, m_pTextPage), SIGNAL(activated()), this, SLOT(OnTextNext()) );
+	connect( new QShortcut(Qt::CTRL | Qt::Key_P, m_pTextPage), SIGNAL(activated()), this, SLOT(OnTextPrev()) );
 	connect( new QShortcut(Qt::Key_N, m_pTextPage), SIGNAL(activated()), this, SLOT(OnTextNext()) );
 	connect( new QShortcut(Qt::Key_P, m_pTextPage), SIGNAL(activated()), this, SLOT(OnTextPrev()) );
 	
@@ -355,6 +357,10 @@ bool TileWorldMainWnd::HandleEvent(QObject* pObject, QEvent* pEvent)
 			QKeyEvent* pKeyEvent = static_cast<QKeyEvent*>(pEvent);
 
 			int nQtKey = pKeyEvent->key();
+			if (((pKeyEvent->modifiers() & Qt::ControlModifier) && nQtKey == Qt::Key_X) ||
+			    ((pKeyEvent->modifiers() & Qt::AltModifier) &&
+			     (nQtKey == Qt::Key_Return || nQtKey == Qt::Key_Enter)))
+				return false;
 			if (nQtKey == Qt::Key_Backtab)
 				nQtKey = Qt::Key_Tab;
 
@@ -425,7 +431,7 @@ bool TileWorldMainWnd::HandleEvent(QObject* pObject, QEvent* pEvent)
 			if (pObject != m_pGameWidget)
 				return false;
 			QMouseEvent* pMouseEvent = static_cast<QMouseEvent*>(pEvent);
-			mouseeventcallback(pMouseEvent->x(), pMouseEvent->y(), pMouseEvent->button(),
+			mouseeventcallback(int(pMouseEvent->position().x()), int(pMouseEvent->position().y()), pMouseEvent->button(),
 				(eType == QEvent::MouseButtonPress));
 			return true;
 		}
@@ -436,8 +442,8 @@ bool TileWorldMainWnd::HandleEvent(QObject* pObject, QEvent* pEvent)
 			if (pObject != m_pGameWidget)
 				return false;
 			QWheelEvent* pWheelEvent = static_cast<QWheelEvent*>(pEvent);
-			mouseeventcallback(pWheelEvent->x(), pWheelEvent->y(),
-				(pWheelEvent->delta() > 0 ? TW_BUTTON_WHEELUP : TW_BUTTON_WHEELDOWN),
+			mouseeventcallback(int(pWheelEvent->position().x()), int(pWheelEvent->position().y()),
+				(pWheelEvent->angleDelta().y() > 0 ? TW_BUTTON_WHEELUP : TW_BUTTON_WHEELDOWN),
 				true);
 			return true;
 		}
@@ -823,7 +829,7 @@ bool TileWorldMainWnd::DisplayGame(const gamestate* pState, int nTimeLeft, int n
 		{
 			// QString sFormat = QString::number(nBestTime) + " / %v";
 			QString sFormat;
-			sFormat.sprintf("%%v (%+d)", nTimeLeft-nBestTime);
+			sFormat = QString::asprintf("%%v (%+d)", nTimeLeft-nBestTime);
 			m_pPrgTime->setFormat(sFormat);
 		}
 	}
@@ -1375,7 +1381,7 @@ int TileWorldMainWnd::DisplayInputPrompt(const char* szPrompt, char* pInput, int
 			sText.truncate(nMaxLen);
 			if (eInputType == INPUT_ALPHA)
 				sText = sText.toUpper();
-			strcpy(pInput, sText.toAscii().constData());
+			strcpy(pInput, sText.toLatin1().constData());
 			return true;
 		}
 	}
@@ -1546,7 +1552,7 @@ void TileWorldMainWnd::ReadExtensions(gameseries* pSeries)
 	
 	m_ccxLevelset.Clear();
 	if (!m_ccxLevelset.ReadFile(sFilePath, pSeries->count))
-		warn("%s: failed to read file", sFilePath.toAscii().constData());
+		warn("%s: failed to read file", sFilePath.toLatin1().constData());
 		
 	for (int i = 1; i <= pSeries->count; ++i)
 	{

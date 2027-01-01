@@ -41,7 +41,7 @@ public:
 		PAGE_TEXT
 	};
 
-	TileWorldMainWnd(QWidget* pParent = 0, Qt::WindowFlags flags = 0);
+	TileWorldMainWnd(QWidget* pParent = 0, Qt::WindowFlags flags = Qt::WindowFlags());
 	~TileWorldMainWnd();
 
 	virtual bool eventFilter(QObject* pObject, QEvent* pEvent);

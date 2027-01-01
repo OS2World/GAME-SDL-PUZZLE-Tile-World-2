@@ -6,7 +6,7 @@
 #define TWPROGRESSBAR_H
 
 
-#include <QtGui/QProgressBar>
+#include <QProgressBar>
 
 
 // QProgressBar's setValue is slow enough to cause glitchy movement

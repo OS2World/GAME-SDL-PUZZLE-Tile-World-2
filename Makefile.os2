@@ -1,0 +1,58 @@
+# Tile World 2 for ArcaOS: Qt 6 and SDL 3 (needs gcc-c++, make, qt6-qtbase-devel)
+SHELL = /@unixroot/usr/bin/sh
+export SHELL
+QT = /@unixroot/usr/lib/qt6
+SDL3DIR ?= ../../LIBs/LIB-SDL3
+MOC = $(QT)/bin/moc.exe
+UIC = $(QT)/bin/uic.exe
+
+DEFS = -DNDEBUG -DTWPLUSPLUS -Dstricmp=strcasecmp
+INCS = -I. -Ioshw-qt -Igeneric -I$(SDL3DIR)/sdl3/include
+QTINCS = -I$(QT)/include -I$(QT)/include/QtXml -I$(QT)/include/QtWidgets -I$(QT)/include/QtGui -I$(QT)/include/QtCore
+CFLAGS = -O2 -Wall -Zomf -march=i686 -mstackrealign $(DEFS) $(INCS)
+CXXFLAGS = $(CFLAGS) -std=c++17 -DQT_NO_IPV6 -DQT_NO_DEBUG $(QTINCS)
+LDFLAGS = -Zomf -Zstack 0x2000 -Zhigh-mem -Zlinker "DISABLE 1121" -Zlinker /PM:PM -Zno-fork
+LIBS = -L$(QT)/lib -lQt6Xml_dll -lQt6Widgets_dll -lQt6Gui_dll -lQt6Core_dll $(SDL3DIR)/package/out/sdl3.a -lpthread -lcx
+
+COBJS = tworld.o series.o play.o encoding.o solution.o res.o lxlogic.o mslogic.o unslist.o \
+        help.o score.o random.o cmdline.o fileio.o err.o generic.o tile.o timer.o _sdlsfx.o
+CXXOBJS = messages.o settings.o _in.o oshwbind.o CCMetaData.o TWDisplayWidget.o TWProgressBar.o \
+          TWMainWnd.o moc_TWMainWnd.o TWApp.o
+OBJS = $(addprefix obj/,$(COBJS:.o=.obj) $(CXXOBJS:.o=.obj))
+
+all: tworld2.exe sdl3.dll
+
+tworld2.exe: $(OBJS)
+	g++ $(LDFLAGS) -o $@ $(OBJS) $(LIBS)
+
+sdl3.dll: $(SDL3DIR)/sdl3.dll
+	cp $< $@
+
+vpath %.c . generic oshw-qt
+vpath %.cpp . generic oshw-qt
+
+obj/comptime.h:
+	@mkdir -p obj
+	echo '#define COMPILE_TIME "'`date '+%Y %b %e'`'"' > $@
+
+obj/help.obj: obj/comptime.h
+
+obj/ui_TWMainWnd.h: oshw-qt/TWMainWnd.ui
+	@mkdir -p obj
+	$(UIC) -o $@ $<
+
+obj/moc_TWMainWnd.cpp: oshw-qt/TWMainWnd.h obj/ui_TWMainWnd.h
+	$(MOC) -o $@ $<
+
+obj/moc_TWMainWnd.obj: obj/moc_TWMainWnd.cpp
+	g++ $(CXXFLAGS) -Iobj -c -o $@ $<
+
+obj/TWMainWnd.obj obj/TWApp.obj: obj/ui_TWMainWnd.h
+
+obj/%.obj: %.c
+	@mkdir -p obj
+	gcc $(CFLAGS) -Iobj -c -o $@ $<
+
+obj/%.obj: %.cpp
+	@mkdir -p obj
+	g++ $(CXXFLAGS) -Iobj -c -o $@ $<

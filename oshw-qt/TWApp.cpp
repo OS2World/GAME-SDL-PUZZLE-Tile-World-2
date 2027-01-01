@@ -3,6 +3,7 @@
  */
 
 #include "TWApp.h"
+#include "os2keys.h"
 #include "TWMainWnd.h"
 
 #include "../generic/generic.h"
@@ -35,6 +36,9 @@ TileWorldApp::TileWorldApp(int& argc, char** argv)
 	m_bFullScreen(false)
 {
 	g_pApp = this;
+	m_argc = argc;
+	m_argv = argv;
+	new Os2Keys(this);
 }
 
 
@@ -149,7 +153,7 @@ void freesfx(int index)
 
 int TileWorldApp::RunTWorld()
 {
-    return tworld(argc(), argv());
+    return tworld(m_argc, m_argv);
 }
 
 

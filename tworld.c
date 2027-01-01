@@ -6,6 +6,10 @@
 
 #include	<stdio.h>
 #include	<stdlib.h>
+#ifdef __OS2__
+#include	<sys/stat.h>
+#include	<unistd.h>
+#endif
 #include	<string.h>
 #include	<ctype.h>
 #include	"defs.h"
@@ -1658,7 +1662,33 @@ static void initdirs(char const *series, char const *seriesdat,
 
     savedir = getpathbuffer();
     if (!save) {
-#ifdef SAVEDIR
+#ifdef __OS2__
+	/* saved games and settings go where the other games keep theirs */
+	{
+	    char const *data = getenv("XDG_DATA_HOME");
+	    char const *home = getenv("HOME");
+	    char base[512], old[512];
+
+	    if (data && *data)
+		snprintf(base, sizeof base, "%s", data);
+	    else if (home && *home)
+		snprintf(base, sizeof base, "%s/.local/share", home);
+	    else
+		snprintf(base, sizeof base, "%s", root ? root : ".");
+	    snprintf(old, sizeof old, "%s/.local", home ? home : ".");
+	    mkdir(old, 0777);
+	    mkdir(base, 0777);
+	    if (strlen(base) + 8 < maxpath)
+		combinepath(savedir, base, "tworld");
+	    else
+		combinepath(savedir, ".", "save");
+	    if (home && *home) {	/* take over an earlier version's folder */
+		snprintf(old, sizeof old, "%s/.tworld", home);
+		if (access(old, 0) == 0 && access(savedir, 0) != 0)
+		    rename(old, savedir);
+	    }
+	}
+#elif defined SAVEDIR
 	save = SAVEDIR;
 #else
 	if ((dir = getenv("HOME")) && *dir && strlen(dir) < maxpath - 8)
